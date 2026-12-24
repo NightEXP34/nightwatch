@@ -2,6 +2,17 @@
 # harness-specific lives in lib/adapter-*.sh (session discovery, resume command).
 set -uo pipefail
 NW_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+
+# Self-detach under the user manager so no shell-session reaping can kill the
+# supervisor; setsid fallback when systemd-run is unavailable.
+if [[ -z ${NW_DETACHED:-} ]]; then
+  if command -v systemd-run >/dev/null; then
+    exec systemd-run --user --collect --quiet env NW_DETACHED=1 bash "$0" "$@"
+  fi
+  exec setsid nohup bash "$0" "$@" </dev/null >/dev/null 2>&1 &
+  exit 0
+fi
+
 . "$NW_ROOT/lib/config.sh"
 . "$NW_ROOT/lib/adapter-omp.sh"
 
@@ -61,17 +72,23 @@ printf '{"task_cmd":"%s","task_pid":%s,"task_start":%s}\n' "${task//\"/\\\"}" "$
 t0=$SECONDS
 while :; do
   [[ -f $STATE/exit_code ]] && break
-  kill -0 "$task_pid" 2>/dev/null || { echo 1 > "$STATE/exit_code"; break; }
+  if ! kill -0 "$task_pid" 2>/dev/null; then
+    sleep 2
+    if [[ ! -f $STATE/exit_code ]]; then
+      echo 1 > "$STATE/exit_code" 2>/dev/null || log "exit code lost for pid $task_pid"
+    fi
+    [[ -f $STATE/exit_code ]] && break
+  fi
   (( SECONDS - t0 > timeout )) && { echo 124 > "$STATE/exit_code"; break; }
   sleep "$monitor_interval"
 done
-code=$(cat "$STATE/exit_code")
+code=$(cat "$STATE/exit_code" 2>/dev/null || echo 1)
 log "task finished code=$code after $((SECONDS - t0))s"
 
-# 5. restart the service; failsafe: at this transition the GPU may still be
-#    held by someone else (e.g. the user's own work). Wait for it to free
-#    (bounded by gpu_free_timeout), then restart; if the service never becomes
-#    healthy, retry up to restart_attempts times before reporting failure.
+# 5. restart the engine in its own terminal; failsafe: at this transition the
+#    GPU may still be held by someone else (e.g. the user's own work). Wait for
+#    it to free (bounded by gpu_free_timeout), then relaunch; if the health
+#    port never opens, close that terminal and retry up to restart_attempts.
 attempt=1; up=""; busy=""
 while :; do
   busy=$(nvidia-smi --query-compute-apps=pid --format=csv,noheader | tr -d ' \n')
@@ -80,7 +97,8 @@ while :; do
     sleep 5; waited=$((waited+5))
     busy=$(nvidia-smi --query-compute-apps=pid --format=csv,noheader | tr -d ' \n')
   done
-  setsid bash -c "cd '$svc_cwd' && exec $svc_cmd" >> "$STATE/server.log" 2>&1 &
+  pkill -f -- '--title nightwatch-engine' 2>/dev/null
+  kitty --title nightwatch-engine bash -lc "cd '$svc_cwd' && $svc_cmd" >/dev/null 2>&1 &
   up=""
   for _ in $(seq "$health_timeout"); do
     ss -ltn 2>/dev/null | grep -q ":$health_port " && { up=yes; break; }
@@ -91,21 +109,15 @@ while :; do
   log "restart attempt $attempt failed (gpu busy: ${busy:-none}); retry $((attempt+1))"
   attempt=$((attempt+1))
 done
-log "service restart: ${up:-FAILED} after $attempt attempt(s); gpu busy at transition: ${busy:-none}"
+log "engine restart: ${up:-FAILED} after $attempt attempt(s); gpu busy at transition: ${busy:-none}"
 
-# 6. wake the session: prompt file + resume command in a fresh terminal.
+# 6. reopen the harness in its own terminal with the continuation prompt.
 {
   echo "nightwatch handoff '$label' finished. Task exit code: $code."
   echo "Train log: $STATE/train.log — supervisor log: $STATE/supervisor.log — state: $STATE/state.json"
-  echo "Service restart: ${up:-FAILED}. Read state.json and report a one-paragraph summary of this handoff to the user, then continue any unfinished work."
+  echo "Engine restart: ${up:-FAILED}. Read state.json and report a one-paragraph summary of this handoff to the user, then continue any unfinished work."
 } > "$STATE/prompt.txt"
-cat > "$STATE/wake.sh" <<EOF
-#!/usr/bin/env bash
-$(nw_resume_cmd "$sid" "$STATE/prompt.txt")
-EOF
-chmod +x "$STATE/wake.sh"
-term=$(printf '%s' "$terminal_cmd" | sed "s|{script}|$STATE/wake.sh|")
-eval "$term" >> "$STATE/supervisor.log" 2>&1 &
-log "woken via: $term"
+kitty --title nightwatch bash -lc "$(nw_resume_cmd "$sid" "$STATE/prompt.txt")" >/dev/null 2>&1 &
+log "woken harness terminal for sid=$sid"
 printf '{"exit_code":%s,"task_seconds":%s,"service_up":"%s","restart_attempts":%s,"gpu_busy_at_restart":"%s","woken":true}\n' \
   "$code" "$((SECONDS - t0))" "${up:-no}" "$attempt" "${busy:-none}" >> "$STATE/state.json"

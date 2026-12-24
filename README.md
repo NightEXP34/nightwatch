@@ -39,8 +39,11 @@ State lands in `$state_dir/<timestamp>/`: `state.json`, `train.log`,
 ## Configuration
 
 `conf/nightwatch.conf` (shell-sourceable): service discovery pattern, health
-port and timeouts, monitor interval, task timeout, terminal command template,
-resume command template, session lock directory, state directory.
+port and timeouts, monitor interval, task timeout, resume command template,
+session lock directory, state directory. The engine and the harness are
+relaunched in their own kitty windows (titles `nightwatch-engine` and
+`nightwatch`); the supervisor itself runs under `systemd-run --user` so no
+shell-session reaping can kill it.
 
 ## Adapter contract
 

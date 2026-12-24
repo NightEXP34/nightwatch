@@ -6,7 +6,6 @@ health_timeout=180
 stop_grace=15
 monitor_interval=3
 task_timeout=3600
-terminal_cmd='kitty --title nightwatch {script}'
 resume_cmd='omp --restore {sid} "$(cat {prompt_file})"'
 session_lock_dir="$HOME/.omp/run/session-owners"
 agent_cmdline='omp'
