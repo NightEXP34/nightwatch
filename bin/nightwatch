@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# nightwatch CLI: handoff | status
+set -uo pipefail
+NW_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cmd=${1:-handoff}; shift || true
+case "$cmd" in
+  handoff) exec "$NW_ROOT/lib/core.sh" "$@";;
+  dashboard) exec "$NW_ROOT/lib/dashboard.sh" "$@";;
+  status)
+    d=$(ls -t "${XDG_STATE_HOME:-$HOME/.local/state}/nightwatch" 2>/dev/null | head -1)
+    [[ -n $d ]] && cat "${XDG_STATE_HOME:-$HOME/.local/state}/nightwatch/$d/state.json" || echo "no handoff state"
+    ;;
+  *) echo "usage: nightwatch {handoff|status}" >&2; exit 2;;
+esac
